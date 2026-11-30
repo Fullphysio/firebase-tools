@@ -2499,6 +2499,22 @@ describe("Fabricator", () => {
   });
 
   describe("createRunFunction", () => {
+    it("waits up to 25 minutes for the Cloud Run rollout", async () => {
+      runv2.createService.resolves({ uri: "https://service", name: "service" } as any);
+      run.setInvokerCreate.resolves();
+      const ep = endpoint({ httpsTrigger: {} }, { platform: "run" });
+
+      await fab.createRunFunction(ep);
+
+      expect(runv2.createService).to.have.been.calledWith(
+        ep.project,
+        ep.region,
+        sinon.match.any,
+        sinon.match.any,
+        { pollTimeoutMs: 25 * 60 * 1_000 },
+      );
+    });
+
     it("grants run.invoker to the default compute service account for schedule triggers", async () => {
       runv2.createService.resolves({ uri: "https://service", name: "service" } as any);
       run.setInvokerCreate.resolves();
@@ -2670,6 +2686,18 @@ describe("Fabricator", () => {
   });
 
   describe("updateRunFunction", () => {
+    it("waits up to 25 minutes for the Cloud Run rollout", async () => {
+      runv2.updateService.resolves({ uri: "https://service", name: "service" } as any);
+      run.setInvokerUpdate.resolves();
+      const ep = endpoint({ httpsTrigger: {} }, { platform: "run" });
+
+      await fab.updateRunFunction({ endpoint: ep });
+
+      expect(runv2.updateService).to.have.been.calledWith(sinon.match.any, {
+        pollTimeoutMs: 25 * 60 * 1_000,
+      });
+    });
+
     it("grants run.invoker to the endpoint service account for schedule triggers", async () => {
       runv2.updateService.resolves({ uri: "https://service", name: "service" } as any);
       run.setInvokerUpdate.resolves();
