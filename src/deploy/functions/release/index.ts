@@ -18,6 +18,7 @@ import { FirebaseError } from "../../../error";
 import { getProjectNumber } from "../../../getProjectNumber";
 import { release as extRelease } from "../../extensions";
 import * as artifacts from "../../../functions/artifacts";
+import { hasConfiguredRuntime } from "../../../functions/projectConfig";
 import { determineLifecycleEvent, executeLifecycleHooks } from "./lifecycle";
 
 export const RUN_DEPLOY_CONCURRENCY_ENV = "FIREBASE_FUNCTIONS_RUN_DEPLOY_CONCURRENCY";
@@ -78,6 +79,7 @@ export async function release(
       haveRoles,
       existingManagedSA,
       managedSA,
+      compareRuntime: hasConfiguredRuntime(context.config, codebase),
     });
   }
 

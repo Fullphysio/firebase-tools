@@ -9,7 +9,7 @@ import {
   parseErrorCode,
 } from "./executor";
 import * as ensure from "../ensure";
-import { FirebaseError, getError, getErrStack, getErrStatus } from "../../../error";
+import { FirebaseError, getErrMsg, getError, getErrStack, getErrStatus } from "../../../error";
 
 import { SourceTokenScraper } from "./sourceTokenScraper";
 import { Timer } from "./timer";
@@ -28,11 +28,11 @@ import * as experiments from "../../../experiments";
 import * as helper from "../functionsDeployHelper";
 import * as planner from "./planner";
 import * as poller from "../../../operation-poller";
+import * as proto from "../../../gcp/proto";
 import * as pubsub from "../../../gcp/pubsub";
 import * as reporter from "./reporter";
 import * as run from "../../../gcp/run";
 import * as runV2 from "../../../gcp/runv2";
-import * as proto from "../../../gcp/proto";
 import * as scheduler from "../../../gcp/cloudscheduler";
 import * as utils from "../../../utils";
 import * as services from "../services";
@@ -508,7 +508,7 @@ export class Fabricator {
     if (update.endpoint.platform === "gcfv1") {
       await this.updateV1Function(update.endpoint, scraperV1);
     } else if (update.endpoint.platform === "gcfv2") {
-      await this.updateV2Function(update.endpoint, scraperV2);
+      await this.updateV2Function(update.endpoint, scraperV2, update.failedCreate);
     } else if (update.endpoint.platform === "run") {
       await this.updateRunFunction(update);
     } else {
@@ -528,13 +528,12 @@ export class Fabricator {
     const service = runV2.serviceFromEndpoint(endpoint, "scratch");
     const container = service.template.containers![0];
 
-    container.sourceCode = {
-      cloudStorageSource: {
-        bucket: storageSource.bucket,
-        object: storageSource.object,
-        generation: storageSource.generation ? String(storageSource.generation) : undefined,
-      },
+    const cloudStorageSource: runV2.StorageSource = {
+      bucket: storageSource.bucket,
+      object: storageSource.object,
     };
+    proto.copyIfPresent(cloudStorageSource, storageSource, "generation");
+    container.sourceCode = { cloudStorageSource };
 
     await this.runFunctionExecutor
       .run(
@@ -758,6 +757,10 @@ export class Fabricator {
       );
       return;
     }
+    await this.setV2InvokerCreate(endpoint, serviceName);
+  }
+
+  private async setV2InvokerCreate(endpoint: backend.Endpoint, serviceName: string): Promise<void> {
     if (backend.isHttpsTriggered(endpoint)) {
       const invoker = endpoint.httpsTrigger.invoker || ["public"];
       if (!invoker.includes("private")) {
@@ -851,13 +854,20 @@ export class Fabricator {
       invoker = ["public"];
     }
     if (invoker) {
+      const invokerUpdate = invoker;
       await this.executor
-        .run(() => gcf.setInvokerUpdate(endpoint.project, backend.functionName(endpoint), invoker!))
+        .run(() =>
+          gcf.setInvokerUpdate(endpoint.project, backend.functionName(endpoint), invokerUpdate),
+        )
         .catch(rethrowAs(endpoint, "set invoker"));
     }
   }
 
-  async updateV2Function(endpoint: backend.Endpoint, scraper: SourceTokenScraper): Promise<void> {
+  async updateV2Function(
+    endpoint: backend.Endpoint,
+    scraper: SourceTokenScraper,
+    failedCreate = false,
+  ): Promise<void> {
     const storageSource = this.sources[endpoint.codebase!]?.storage;
     if (!storageSource) {
       logger.debug("Precondition failed. Cannot update a GCFv2 function without storage");
@@ -917,6 +927,11 @@ export class Fabricator {
       );
       return;
     }
+    // A failed create never reached setV2InvokerCreate, so finish it the way a create would.
+    if (failedCreate) {
+      await this.setV2InvokerCreate(endpoint, serviceName);
+      return;
+    }
     let invoker: string[] | undefined;
     if (backend.isHttpsTriggered(endpoint)) {
       invoker = endpoint.httpsTrigger.invoker === null ? ["public"] : endpoint.httpsTrigger.invoker;
@@ -942,8 +957,9 @@ export class Fabricator {
     }
 
     if (invoker) {
+      const invokerUpdate = invoker;
       await this.executor
-        .run(() => run.setInvokerUpdate(endpoint.project, serviceName, invoker!))
+        .run(() => run.setInvokerUpdate(endpoint.project, serviceName, invokerUpdate))
         .catch(rethrowAs(endpoint, "set invoker"));
     }
   }
@@ -998,13 +1014,12 @@ export class Fabricator {
     const service = runV2.serviceFromEndpoint(endpoint, "scratch");
     const container = service.template.containers![0];
 
-    container.sourceCode = {
-      cloudStorageSource: {
-        bucket: storageSource.bucket,
-        object: storageSource.object,
-        generation: storageSource.generation ? String(storageSource.generation) : undefined,
-      },
+    const cloudStorageSource: runV2.StorageSource = {
+      bucket: storageSource.bucket,
+      object: storageSource.object,
     };
+    proto.copyIfPresent(cloudStorageSource, storageSource, "generation");
+    container.sourceCode = { cloudStorageSource };
 
     const serviceId = runV2.functionNameToServiceName(endpoint.id);
     await this.runFunctionExecutor
@@ -1088,8 +1103,9 @@ export class Fabricator {
     }
 
     if (invoker) {
+      const invokerUpdate = invoker;
       await this.executor
-        .run(() => run.setInvokerUpdate(endpoint.project, serviceName, invoker!))
+        .run(() => run.setInvokerUpdate(endpoint.project, serviceName, invokerUpdate))
         .catch(rethrowAs(endpoint, "set invoker"));
     }
   }
@@ -1486,10 +1502,47 @@ export class Fabricator {
     const jobName = scheduler.jobNameForEndpoint(endpoint, endpoint.region);
     await this.executor
       .run(() => scheduler.deleteJob(jobName))
-      .catch(rethrowAsUnlessNotFound(endpoint, "delete schedule"));
+      .catch(async (err: unknown) => {
+        // Cloud Scheduler answers 400, not 404, for a region it doesn't support. No job can
+        // exist there, so the function itself must still be deletable.
+        if (
+          parseErrorCode(err) === 400 &&
+          !(await this.schedulerSupportsRegion(endpoint.project, endpoint.region))
+        ) {
+          logger.debug(
+            `Cloud Scheduler does not support ${endpoint.region}; no schedule to delete for ${endpoint.id}.`,
+          );
+          return;
+        }
+        return rethrowAsUnlessNotFound(endpoint, "delete schedule")(err);
+      });
+  }
+
+  /**
+   * Whether Cloud Scheduler supports `region`. True if the lookup fails or lists no regions,
+   * so callers keep their original error.
+   */
+  private async schedulerSupportsRegion(projectId: string, region: string): Promise<boolean> {
+    try {
+      const regions = await scheduler.listLocations(projectId);
+      return regions.length === 0 || regions.includes(region);
+    } catch (err: unknown) {
+      logger.debug(`Failed to list Cloud Scheduler locations: ${getErrMsg(err)}`);
+      return true;
+    }
   }
 
   async disableTaskQueue(endpoint: backend.Endpoint & backend.TaskQueueTriggered): Promise<void> {
+    // The queue name is derived from the function id, so a function whose id is not a legal
+    // queue ID cannot have a queue to disable. Older CLI versions let such functions deploy,
+    // and Cloud Tasks rejects the name outright, which would otherwise block their deletion.
+    if (!cloudtasks.isValidQueueId(endpoint.id)) {
+      logger.debug(
+        `Skipping disable of task queue for ${endpoint.id}: not a legal Cloud Tasks queue ID, ` +
+          `so no queue can exist.`,
+      );
+      return;
+    }
     await this.executor
       .run(() => cloudtasks.disableQueue(cloudtasks.queueNameForEndpoint(endpoint)))
       .catch(rethrowAs(endpoint, "disable task queue"));

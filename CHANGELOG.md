@@ -1,10 +1,6 @@
-- Ensured the Firebase Hosting API is enabled before deploying and running other Hosting commands.
-- Fixed an issue where empty inputs were accepted for Secret param values in Firebase Functions.
-- Fixed an issue where the Firebase MCP server always suggested `npx firebase-tools@latest` even when the `firebase` CLI was installed.
-- Fixed a Node.js `url.parse()` deprecation warning during `firebase login`.
-- Updated the Firebase SQL Connect local toolkit to v3.4.24, which includes some internal bug fixes.
-- Fixed 2nd Gen Auth Emulator CloudEvent payloads to conform to the Eventarc `google.events.firebase.auth.v2.AuthEventData` wire format (`metadata.createTime`, `providerData[].uid`, and removing `tenantId` from nested user data).
 - Added support for deploying Dart functions with event (Eventarc) and schedule triggers to Cloud Run.
 - Fixed deleting a 2nd gen auth blocking function leaving it registered in Identity Platform after it was updated, which made every sign-up or sign-in fail.
 - Added support for deploying Auth blocking triggers (`beforeUserCreated`, `beforeUserSignedIn`, ...) for Dart Cloud Run functions.
 - Added support for deploying task queue triggers (`onTaskDispatched`) for Dart Cloud Run functions.
+- Temporarily restored `crashlytics:connect` prompt that was removed in 16.0.0. This will be removed in a later v16 release.
+- Fixed the standalone binary failing to authenticate with Application Default Credentials. (#11763)

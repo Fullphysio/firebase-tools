@@ -1,8 +1,10 @@
 import * as chai from "chai";
+import * as sinon from "sinon";
 import * as chaiAsPromised from "chai-as-promised";
 import nock from "../test/helpers/nock";
 
 import { cloudMonitoringOrigin, crashlyticsApiOrigin } from "../api";
+import * as ensureApiEnabled from "../ensureApiEnabled";
 import { FirebaseError } from "../error";
 import {
   addChannelToPolicy,
@@ -39,15 +41,12 @@ describe("crashlytics alerts", () => {
     userLabels: { [FIREBASE_CHANNEL_LABEL]: "true" },
   };
 
-  before(() => {
-    nock.disableNetConnect();
-  });
-
-  after(() => {
-    nock.enableNetConnect();
+  beforeEach(() => {
+    sinon.stub(ensureApiEnabled, "ensure").resolves();
   });
 
   afterEach(() => {
+    sinon.restore();
     nock.cleanAll();
   });
 
@@ -57,6 +56,7 @@ describe("crashlytics alerts", () => {
         .post(`/v1alpha/projects/${projectId}/apps/${appId}:generateAlertPolicy`, {
           alertType: AlertType.ALERT_TYPE_NEW_ISSUE,
         })
+        .matchHeader("x-goog-user-project", projectId)
         .reply(200, { alertPolicy: newIssuePolicyName });
 
       const res = await generateAlertPolicy(projectId, appId, AlertType.ALERT_TYPE_NEW_ISSUE);
@@ -67,6 +67,7 @@ describe("crashlytics alerts", () => {
     it("should throw a FirebaseError when API fails", async () => {
       nock(crashlyticsApiOrigin())
         .post(`/v1alpha/projects/${projectId}/apps/${appId}:generateAlertPolicy`)
+        .matchHeader("x-goog-user-project", projectId)
         .reply(500, { error: "Internal Server Error" });
 
       await expect(
